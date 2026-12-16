@@ -44,6 +44,11 @@ grafana:
   enabled: true
   admin:
     existingSecret: grafana-admin # ключи admin-user/admin-password (дефолт сабчарта)
+  persistence:
+    enabled: true # БД Grafana переживает рестарты подов: без неё каждая
+    size: 2Gi     # миграция SQLite при старте медленная -> liveness-убийства
+    # (инцидент этапа 1: grafana рестартанула 2 раза при первом старте)
+    # storageClassName не задан — default StorageClass кластера = ceph-block
   resources:
     requests:
       cpu: 100m
@@ -76,5 +81,10 @@ kubeScheduler:
 kubeControllerManager:
   enabled: false
 
-# kubeApiServer/kubelet/coreDns/kubeProxy — пока включены; после установки
-# сверим Targets и при ложных down отключим (empirical-подход плана).
+# kube-proxy: по итогам pipeline #101 — up=0 down=4 (метрики недоступны
+# для скрапа у Kubespray) -> отключаем монитор (empirical-итог этапа 1).
+kubeProxy:
+  enabled: false
+
+# kubeApiServer/kubelet/coreDns — подтверждены как up (pipeline #101):
+# apiserver 1/1, kubelet 12/12, coredns 2/2 — оставляем включёнными.
