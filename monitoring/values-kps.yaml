@@ -49,6 +49,16 @@ grafana:
     size: 2Gi     # миграция SQLite при старте медленная -> liveness-убийства
     # (инцидент этапа 1: grafana рестартанула 2 раза при первом старте)
     # storageClassName не задан — default StorageClass кластера = ceph-block
+  # startupProbe отсрочивает liveness/readiness до первого успешного ответа
+  # (механизм сабчарта): первый старт с миграцией SQLite медленный (~3-4 мин),
+  # а дефолтный liveness (initialDelay 60, failureThreshold 10) убивает под
+  # до окончания миграции (pipeline #102: atomic-откат за минуту до готовности).
+  startupProbe:
+    httpGet:
+      path: /healthz
+      port: grafana
+    periodSeconds: 10
+    failureThreshold: 60 # до ~10 минут на первый старт
   resources:
     requests:
       cpu: 100m

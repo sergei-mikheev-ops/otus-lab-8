@@ -67,7 +67,9 @@ monitoring-deploy:
     - kubectl get namespace "$NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$NAMESPACE"
     # пароль Grafana из masked-переменной; в лог не попадёт (маскирование)
     - kubectl -n "$NAMESPACE" create secret generic grafana-admin --from-literal=admin-user=admin --from-literal=admin-password="$GRAFANA_ADMIN_PASSWORD" --dry-run=client -o yaml | kubectl apply -f -
-    - helm upgrade --install "$RELEASE" "$CHART_TGZ" -n "$NAMESPACE" -f "$VALUES" --atomic --timeout 10m
+    # timeout 20m: первый старт grafana с миграцией SQLite медленный
+    # (pipeline #102: 10m не хватило — atomic-откат за минуту до готовности)
+    - helm upgrade --install "$RELEASE" "$CHART_TGZ" -n "$NAMESPACE" -f "$VALUES" --atomic --timeout 20m
     - helm -n "$NAMESPACE" list
     - helm -n "$NAMESPACE" history "$RELEASE"
 
