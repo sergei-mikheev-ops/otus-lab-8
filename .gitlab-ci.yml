@@ -1,0 +1,35 @@
+# ДЗ-8, этап 0 — временный пайплайн проверки раннера lab_8.
+#
+# Цель: подтвердить end-to-end: (1) джобы проекта lab_8 диспетчеризуются
+# на раннер id=9 (теги); (2) dind-сервис запускается -> в секции раннера
+# config.toml есть privileged = true (вывод `gitlab-runner verify` этого
+# НЕ показывает). Образы — docker.io (доступен), паттерн ДЗ-6 (#79).
+#
+# После проверки пайплайн будет заменён (этап 1: установка
+# kube-prometheus-stack; этап 2: приложение).
+
+stages: [test]
+
+# 1) Базовая связка: раннер picked up джобу по тегу dind
+runner-basic-test:
+  stage: test
+  tags: [dind]
+  image: alpine:3
+  script:
+    - echo "RUNNER BASIC OK on $(hostname)"
+    - uname -a
+
+# 2) dind: требует privileged = true в секции [runners.docker] раннера
+runner-dind-test:
+  stage: test
+  tags: [dind]
+  image: docker:27
+  services:
+    - name: docker:27-dind
+      command: ["--insecure-registry=192.168.102.111:5050"]
+  variables:
+    DOCKER_TLS_CERTDIR: ""
+  script:
+    - docker version
+    - docker info | sed -n '1,25p'
+    - echo "RUNNER DIND OK (privileged подтверждён)"
