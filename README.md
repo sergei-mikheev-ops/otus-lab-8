@@ -7,12 +7,22 @@
 `DZ8_requirements_and_plan_v1.0.md`, `DZ8_decisions_v1.0.md`,
 `DZ8_stage0_runbook.md`.
 
-## Текущее состояние (этап 0)
+## Текущее состояние (этап 1)
 
-`.gitlab-ci.yml` содержит временные тестовые джобы для проверки раннера
-lab_8 (связка проект↔раннер, теги `dind`, `privileged` для dind-сборки).
-После проверки джобы будут заменены/дополнены пайплайном установки
-мониторинга (этап 1) и пайплайном приложения (этап 2).
+`.gitlab-ci.yml` — установка стека мониторинга: `chart-lint` (sha256 + helm
+lint + offline-рендер + контроль решений D3/D4) -> `monitoring-deploy`
+(Secret grafana-admin из masked-переменной + `helm upgrade --install
+--atomic`) -> `monitoring-verify` (поды и CR-ы). Тестовые джобы раннера
+(этап 0) отработали свою роль — pipeline #99: обе success.
+
+Закреплено в репозитории (внешние helm-репозитории недоступны):
+
+- `charts/kube-prometheus-stack-96.3.0.tgz` — все зависимости уже внутри;
+- `tools/helm-v3.22.2-linux-amd64.tar.gz`;
+- sha256 — `charts/SHA256SUMS.txt`.
+
+Секреты (KUBECONFIG, GRAFANA_ADMIN_PASSWORD) — переменные проекта GitLab
+(masked/protected), в репозиторий не вносятся.
 
 ## Целевая структура репозитория (этапы 1–2)
 

@@ -1,35 +1,84 @@
-# ДЗ-8, этап 0 — временный пайплайн проверки раннера lab_8.
+# ДЗ-8: стек мониторинга kube-prometheus-stack (этап 1).
 #
-# Цель: подтвердить end-to-end: (1) джобы проекта lab_8 диспетчеризуются
-# на раннер id=9 (теги); (2) dind-сервис запускается -> в секции раннера
-# config.toml есть privileged = true (вывод `gitlab-runner verify` этого
-# НЕ показывает). Образы — docker.io (доступен), паттерн ДЗ-6 (#79).
+# Переменные проекта (Settings -> CI/CD -> Variables); секреты в репозиторий
+# не вносятся:
+#   KUBECONFIG               File, protected   — kubeconfig кластера (паттерн ДЗ-5/6);
+#   GRAFANA_ADMIN_PASSWORD   Masked, protected — пароль admin Grafana; Secret
+#                            grafana-admin создаёт джоба monitoring-deploy.
 #
-# После проверки пайплайн будет заменён (этап 1: установка
-# kube-prometheus-stack; этап 2: приложение).
+# Чарт и helm закреплены в репозитории (внешние helm-репозитории недоступны):
+#   charts/kube-prometheus-stack-96.3.0.tgz  (все зависимости уже внутри)
+#   tools/helm-v3.22.2-linux-amd64.tar.gz    (sha256 — charts/SHA256SUMS.txt)
 
-stages: [test]
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
-# 1) Базовая связка: раннер picked up джобу по тегу dind
-runner-basic-test:
-  stage: test
+stages: [lint, deploy, verify]
+
+variables:
+  KUBESPRAY_IMAGE: "quay.io/kubespray/kubespray:v2.32.0" # kubectl v1.36.4 (как в ДЗ-5/6)
+  HELM_VERSION: "v3.22.2"
+  KUBECTL_VERSION: "v1.36.4"
+  NAMESPACE: "monitoring"
+  RELEASE: "kube-prometheus-stack"
+  CHART_TGZ: "charts/kube-prometheus-stack-96.3.0.tgz"
+  VALUES: "monitoring/values-kps.yaml"
+
+.k8s-tools:
+  image:
+    name: $KUBESPRAY_IMAGE
+    entrypoint: [""]
+  before_script:
+    - kubectl version --client=true | tee /tmp/kubectl_ver.txt
+    - 'grep -q "${KUBECTL_VERSION}" /tmp/kubectl_ver.txt || { echo "ERROR: kubectl в образе != ${KUBECTL_VERSION}"; exit 1; }'
+    - tar -xzf "tools/helm-${HELM_VERSION}-linux-amd64.tar.gz" -C /tmp
+    - mv /tmp/linux-amd64/helm /usr/local/bin/helm
+    - chmod +x /usr/local/bin/helm
+    - helm version
+    - 'test -f "${KUBECONFIG}" || { echo "ERROR: файл kubeconfig (KUBECONFIG) не найден"; exit 1; }'
+
+# --- lint: sha256 + helm lint + offline-рендер + контроль решений -------------
+chart-lint:
+  stage: lint
   tags: [dind]
-  image: alpine:3
+  image:
+    name: $KUBESPRAY_IMAGE
+    entrypoint: [""]
+  before_script:
+    - tar -xzf "tools/helm-${HELM_VERSION}-linux-amd64.tar.gz" -C /tmp
+    - mv /tmp/linux-amd64/helm /usr/local/bin/helm
+    - chmod +x /usr/local/bin/helm
   script:
-    - echo "RUNNER BASIC OK on $(hostname)"
-    - uname -a
+    - sha256sum -c charts/SHA256SUMS.txt
+    - helm lint "$CHART_TGZ" -f "$VALUES"
+    - helm template "$RELEASE" "$CHART_TGZ" -n "$NAMESPACE" -f "$VALUES" > /tmp/rendered.yaml
+    - python3 -c "import yaml; docs=list(yaml.safe_load_all(open('/tmp/rendered.yaml'))); print('rendered docs', len(docs))"
+    # контроль решений D3/D4: Alertmanager в рендере нет, PVC на ceph-block
+    - '! grep -q "^kind: Alertmanager$" /tmp/rendered.yaml && echo "OK: Alertmanager в рендере нет (D4)"'
+    - 'grep -q "storageClassName: ceph-block" /tmp/rendered.yaml && echo "OK: PVC ceph-block (D3)"'
 
-# 2) dind: требует privileged = true в секции [runners.docker] раннера
-runner-dind-test:
-  stage: test
+# --- deploy: Secret (идемпотентно) + helm upgrade --install --atomic ----------
+monitoring-deploy:
+  stage: deploy
   tags: [dind]
-  image: docker:27
-  services:
-    - name: docker:27-dind
-      command: ["--insecure-registry=192.168.102.111:5050"]
-  variables:
-    DOCKER_TLS_CERTDIR: ""
+  extends: .k8s-tools
   script:
-    - docker version
-    - docker info | sed -n '1,25p'
-    - echo "RUNNER DIND OK (privileged подтверждён)"
+    - kubectl get namespace "$NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$NAMESPACE"
+    # пароль Grafana из masked-переменной; в лог не попадёт (маскирование)
+    - kubectl -n "$NAMESPACE" create secret generic grafana-admin --from-literal=admin-user=admin --from-literal=admin-password="$GRAFANA_ADMIN_PASSWORD" --dry-run=client -o yaml | kubectl apply -f -
+    - helm upgrade --install "$RELEASE" "$CHART_TGZ" -n "$NAMESPACE" -f "$VALUES" --atomic --timeout 10m
+    - helm -n "$NAMESPACE" list
+    - helm -n "$NAMESPACE" history "$RELEASE"
+
+# --- verify: поды, хранилища и CR-ы stacks -------------------------------------
+monitoring-verify:
+  stage: verify
+  tags: [dind]
+  extends: .k8s-tools
+  script:
+    - kubectl -n "$NAMESPACE" get pods -o wide
+    - kubectl -n "$NAMESPACE" get sts,ds,deploy,svc,pvc
+    - kubectl get prometheus -A
+    - kubectl get servicemonitors -A 2>/dev/null || true
+    - kubectl get prometheusrules -A 2>/dev/null || true

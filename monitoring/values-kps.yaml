@@ -1,0 +1,80 @@
+# ДЗ-8, этап 1 — значения kube-prometheus-stack 96.3.0.
+# Чарт закреплён: charts/kube-prometheus-stack-96.3.0.tgz (sha256 —
+# charts/SHA256SUMS.txt). Решения D1–D5 — DZ8_decisions_v1.0.md.
+#
+# Секреты: пароль Grafana НЕ здесь — CI-переменная GRAFANA_ADMIN_PASSWORD
+# (masked+protected); Secret grafana-admin создаёт джоба monitoring-deploy.
+
+alertmanager:
+  enabled: false # D4: отключён (экономия ресурсов; почтовый алертинг не нужен)
+
+prometheus:
+  prometheusSpec:
+    retention: 72h # D3: 1–3 суток
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: ceph-block # D3: PVC на Rook-Ceph (default StorageClass)
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 8Gi # D3: 5–10Gi
+    resources:
+      requests:
+        cpu: 400m
+        memory: 1Gi
+      limits:
+        memory: 2Gi
+    # Пустые {} селекторы + NilUsesHelmValues=false = "выбирать всё": наши
+    # ServiceMonitor/PrometheusRule (задания 1–2) не зависят от меток релиза.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+grafana:
+  enabled: true
+  admin:
+    existingSecret: grafana-admin # ключи admin-user/admin-password (дефолт сабчарта)
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 50Mi
+    limits:
+      memory: 100Mi
+
+# Мониторы control-plane: у Kubespray etcd/scheduler/controller-manager
+# слушают метрики на loopback -> ложные down. Отключаем (ловушка плана, 3.1).
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+
+# kubeApiServer/kubelet/coreDns/kubeProxy — пока включены; после установки
+# сверим Targets и при ложных down отключим (empirical-подход плана).

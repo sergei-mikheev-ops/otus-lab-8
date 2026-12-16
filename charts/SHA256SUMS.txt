@@ -1,0 +1,2 @@
+84d44cfb189ba704f6411a17510eb09aeb339769c4a3d22c21815e6ea2b62ac7  charts/kube-prometheus-stack-96.3.0.tgz
+ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd  tools/helm-v3.22.2-linux-amd64.tar.gz
