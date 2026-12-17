@@ -1,0 +1,56 @@
+# ДЗ-8, задание 2 (этап 3): recording rules RED для ipcalc-api.
+#
+# Convention имени: level:metric:operations (https://prometheus.io/docs/practices/rules/),
+# level = ipcalc (уровень приложения), окно единое - 5m во всех трёх правилах.
+#
+# Решение «процент vs доля» (вопрос п.4.2 плана): Errors считается В ПРОЦЕНТАХ
+# (умножение на 100) - зафиксировано в описании правила и отчёте. Пустой результат
+# (нет трафика) отличим от нуля: при отсутствии данных rate() не порождает серий,
+# деление даёт пустой результат - «нет данных», а не «нет ошибок».
+#
+# Ошибки = ответы со status =~ [45].. (4xx+5xx). Отклонение от подсказки плана
+# «(5xx)»: приложение не порождает 5xx (нет эндпоинта с неустранимой ошибкой),
+# а генератор трафика даёт 400/404 - правило только по 5xx всегда показывало бы 0
+# и его нельзя было бы проверить. RED-подход: Errors = все неуспешные ответы.
+#
+# Duration: агрегация sum by (service, le) ОБЯЗАТЕЛЬНА - метка le не должна
+# потеряться, иначе histogram_quantile не работает (ловушка п.4.2 плана).
+#
+# PrometheusRule выбирается Prometheus'ом: ruleSelector пуст +
+# ruleSelectorNilUsesHelmValues=false (monitoring/values-kps.yaml) - метки
+# релиза чарта не требуются. Namespace - api (рядом с приложением).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ipcalc-red
+  namespace: api
+  labels:
+    app.kubernetes.io/name: ipcalc
+    app.kubernetes.io/component: monitoring
+spec:
+  groups:
+    - name: ipcalc-red
+      rules:
+        # Rate: запросы в секунду по сервису.
+        - record: ipcalc:http_requests:rate5m
+          expr: sum by (service) (rate(ipcalc_http_requests_total[5m]))
+
+        # Errors: доля ошибочных ответов (4xx+5xx) в процентах от всех запросов
+        # за окно 5m. Деление на ноль невозможно: при отсутствии трафика нет
+        # ни одной серии (rate по несуществующей серии пуст), результат - пусто.
+        - record: ipcalc:http_errors:percent5m
+          expr: >-
+            100 *
+            (
+              sum by (service) (rate(ipcalc_http_requests_total{status=~"[45].."}[5m]))
+              /
+              sum by (service) (rate(ipcalc_http_requests_total[5m]))
+            )
+
+        # Duration: 95-й перцентиль задержки по гистограмме; агрегация по
+        # (service, le) сохраняет метку le для histogram_quantile.
+        - record: ipcalc:http_request_duration_seconds:p955m
+          expr: >-
+            histogram_quantile(0.95,
+              sum by (service, le) (rate(ipcalc_http_request_duration_seconds_bucket[5m]))
+            )

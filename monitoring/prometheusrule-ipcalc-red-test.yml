@@ -1,0 +1,62 @@
+# ДЗ-8, этап 3: unit-тесты recording rules RED (promtool test rules, лекция 26
+# "alert-as-code": правила проверяются на синтетических данных до применения).
+#
+# Запуск (promtool v3.17.0 - версия кластера):
+#   promtool test rules prometheusrule-ipcalc-red-test.yml
+# Файл правил берётся из prometheusrule-ipcalc-red.rules.yaml (извлечение
+# spec.groups манифеста - см. заголовок того файла).
+#
+# Синтетика: два сервиса. У ipcalc-api 120 запросов/мин (90 со status=200 +
+# 30 со status=404), у web 60 запросов/мин (все 200). Гистограмма у ipcalc-api
+# спроектирована под точный ответ: кумулятивные rate бакетов 0.25 (le=0.1),
+# 1.75 (le=0.5), 4.75 (le=1), 5.0 (le=+Inf); цель квантиля 0.95*5.0 = 4.75
+# совпадает с кумулятивой бакета le="1" - интерполяция в бакете [0.5, 1.0]
+# даёт ровно 1.0. Ожидания:
+#   Rate:     ipcalc-api = 2 (120/60), web = 1 (60/60);
+#   Errors:   ipcalc-api = 25 (30/120*100); у web серии НЕТ: числитель (ошибки)
+#             пуст, деление по меткам не находит пару - пустой результат,
+#             а не ноль (отличие «нет ошибок» от «нет данных» - вопрос 3 п.3.2);
+#   Duration: ipcalc-api = 1 (см. выше про гистограмму).
+rule_files:
+  - prometheusrule-ipcalc-red.rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      # --- ipcalc-api: успехи и ошибки ---
+      - series: 'ipcalc_http_requests_total{service="ipcalc-api",handler="/api/calculate",method="POST",status="200"}'
+        values: '0+90x30'
+      - series: 'ipcalc_http_requests_total{service="ipcalc-api",handler="unmapped",method="GET",status="404"}'
+        values: '0+30x30'
+      # --- web: только успехи (проверка by(service) и пустого числителя Errors) ---
+      - series: 'ipcalc_http_requests_total{service="web",handler="/api/history",method="GET",status="200"}'
+        values: '0+60x30'
+      # --- гистограмма ipcalc-api (кумулятивные бакеты) ---
+      - series: 'ipcalc_http_request_duration_seconds_bucket{service="ipcalc-api",handler="/api/calculate",method="POST",le="0.1"}'
+        values: '0+15x30'
+      - series: 'ipcalc_http_request_duration_seconds_bucket{service="ipcalc-api",handler="/api/calculate",method="POST",le="0.5"}'
+        values: '0+105x30'
+      - series: 'ipcalc_http_request_duration_seconds_bucket{service="ipcalc-api",handler="/api/calculate",method="POST",le="1"}'
+        values: '0+285x30'
+      - series: 'ipcalc_http_request_duration_seconds_bucket{service="ipcalc-api",handler="/api/calculate",method="POST",le="+Inf"}'
+        values: '0+300x30'
+    promql_expr_test:
+      - expr: ipcalc:http_requests:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: '{__name__="ipcalc:http_requests:rate5m",service="ipcalc-api"}'
+            value: 2
+          - labels: '{__name__="ipcalc:http_requests:rate5m",service="web"}'
+            value: 1
+      - expr: ipcalc:http_errors:percent5m
+        eval_time: 10m
+        exp_samples:
+          - labels: '{__name__="ipcalc:http_errors:percent5m",service="ipcalc-api"}'
+            value: 25
+      - expr: ipcalc:http_request_duration_seconds:p955m
+        eval_time: 10m
+        exp_samples:
+          - labels: '{__name__="ipcalc:http_request_duration_seconds:p955m",service="ipcalc-api"}'
+            value: 1

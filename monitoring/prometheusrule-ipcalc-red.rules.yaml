@@ -1,0 +1,21 @@
+# Извлечено из prometheusrule-ipcalc-red.yaml (spec.groups) для promtool - не править вручную.
+# Формат - нативный rule-файл Prometheus (обёртка groups:); promtool check/test rules.
+# Пересоздание: ruby /tmp/extract_rules.rb (скрипт в runbook); сверять с манифестом.
+---
+groups:
+- name: ipcalc-red
+  rules:
+  - record: ipcalc:http_requests:rate5m
+    expr: sum by (service) (rate(ipcalc_http_requests_total[5m]))
+  - record: ipcalc:http_errors:percent5m
+    expr: |-
+      100 * (
+        sum by (service) (rate(ipcalc_http_requests_total{status=~"[45].."}[5m]))
+        /
+        sum by (service) (rate(ipcalc_http_requests_total[5m]))
+      )
+  - record: ipcalc:http_request_duration_seconds:p955m
+    expr: |-
+      histogram_quantile(0.95,
+        sum by (service, le) (rate(ipcalc_http_request_duration_seconds_bucket[5m]))
+      )
