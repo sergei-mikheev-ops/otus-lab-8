@@ -8,14 +8,16 @@
 `DZ8_requirements_and_plan_v1.0.md`, `DZ8_decisions_v1.0.md`,
 `DZ8_stage0_runbook.md`.
 
-## Текущее состояние (этап 2)
+## Текущее состояние
 
 Этап 1 (мониторинг) завершён: kube-prometheus-stack 96.3.0 развёрнут в
 namespace `monitoring` через pipeline (#103), Targets - все up, Alertmanager
 отключён (D4), PVC prometheus 8Gi + grafana 2Gi на ceph-block.
 
-Этап 2: приложение переезжает в namespace `api` (решение D6) и
-инструментируется метриками Prometheus (RED):
+Этап 2 завершён (pipeline #104 success после retry): приложение в namespace
+`api` (решение D6), образы собираются пайплайном, PVC `ipcalc-data` Bound
+(ceph-block), UI/API через Ingress 192.168.102.20, `/metrics` отвечает.
+Инструментация api - метрики Prometheus (RED):
 
 - `ipcalc_http_requests_total{handler,method,status}` - счётчик запросов;
 - `ipcalc_http_request_duration_seconds{handler,method}` - гистограмма
@@ -26,14 +28,35 @@ namespace `monitoring` через pipeline (#103), Targets - все up, Alertman
   числе воркеров gunicorn; служебные `/healthz` и `/metrics` исключены из
   счётчика;
 - метка `service` намеренно НЕ задаётся в приложении - её добавляет слой
-  мониторинга (relabeling ServiceMonitor - задание 1), чтобы избежать
-  конфликта меток;
+  мониторинга: оператор проставляет её из имени Service, а ServiceMonitor
+  задания 1 извлекает то же значение регуляркой из имени пода (relabeling);
+  в приложении метка не задаётся - чтобы избежать конфликта;
 - ограничения размещения ДЗ-6 (nodeSelector k8s-cp-1) сняты - воркеры
   освобождены (Vault демонтирован, requests Rook снижены в ДЗ-7).
 
 Генератор трафика: `manifests/traffic-generator.yaml` (ConfigMap + Job,
 смешанные валидные/ошибочные запросы, ~55 минут) - применяется вручную
 после деплоя (gate этапа 2: метрики видны в Prometheus).
+
+Этап 3 (задание 2) завершён: recording rules RED в PrometheusRule
+`ipcalc-red` (ns `api`): `ipcalc:http_requests:rate5m`,
+`ipcalc:http_errors:percent5m` (4xx+5xx, в процентах),
+`ipcalc:http_request_duration_seconds:p955m`. Проверено promtool v3.17.0
+(check rules + test rules на синтетике - SUCCESS); в Prometheus группа
+health=ok, метрики считаются на живом трафике. Файлы:
+`monitoring/prometheusrule-ipcalc-red{.yaml,.rules.yaml,-test.yml}`.
+
+Этап 4 (задание 1) завершён: ServiceMonitor `ipcalc-api`
+(`manifests/servicemonitor-ipcalc.yaml`) с relabelings - `tier=backend`
+(константа) и `service` из имени пода регуляркой
+`'^(.+?)-[a-z0-9]+-[a-z0-9]+$'`. Проверено: Targets up с метками
+`tier`/`service`, метрики с `tier="backend"`. PodMonitor не нужен (у web
+нет эндпоинта метрик). Минимальный ServiceMonitor этапа 2 заменён этим объектом
+(in-place, то же имя k8s).
+
+Далее - этап 5 (задание 3): Grafana-дашборд (chained variables
+Namespace -> Service -> Instance, annotations деплоя, панель
+predict_linear для диска), хранение как код (ConfigMap + sidecar-метка).
 
 ## Pipeline
 
@@ -48,10 +71,11 @@ ipcalc-verify: rollout, PVC, UI/API через Ingress, /metrics, helm history).
 charts/                  # закреплённые helm-чарты: kube-prometheus-stack-96.3.0.tgz,
                          # ipcalc (Deployment x2, Service x2, Ingress, PVC)
 charts/SHA256SUMS.txt    # sha256 чарта и helm-тарбола
-monitoring/              # values стека мониторинга
+monitoring/              # values стека мониторинга + PrometheusRule RED
+                         # (манифест, извлечение для promtool, unit-тесты)
 services/api/            # API: Flask + gunicorn + prometheus_client (RED)
 services/web/            # WebUI: nginx + Leaflet, прокси /api/ -> ipcalc-api
-manifests/               # генератор трафика (ConfigMap + Job)
+manifests/               # ServiceMonitor задания 1 + генератор трафика
 tools/                   # helm-тарбол для джобов
 .gitlab-ci.yml           # pipeline
 ```
