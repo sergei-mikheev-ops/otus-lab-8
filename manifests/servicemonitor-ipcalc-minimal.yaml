@@ -1,0 +1,27 @@
+# ДЗ-8, этап 2: минимальный ServiceMonitor - скрейп /metrics приложения,
+# чтобы RED-метрики были видны в Prometheus (gate этапа 2) и на них можно
+# было проверить recording rules (этап 3) до релейблинга задания 1 (этап 4).
+#
+# На этапе 4 этот объект заменяется/дополняется ServiceMonitor задания 1
+# (tier=backend + извлечение имени сервиса из имени пода) - там релейблинг.
+# Селекторы Prometheus: NilUsesHelmValues=false - выбирает все ServiceMonitor.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ipcalc-api
+  namespace: api
+  labels:
+    app.kubernetes.io/name: ipcalc
+    app.kubernetes.io/component: api
+spec:
+  namespaceSelector:
+    matchNames: ["api"]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ipcalc
+      app.kubernetes.io/component: api
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
