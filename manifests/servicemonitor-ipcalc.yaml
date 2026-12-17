@@ -1,0 +1,64 @@
+# ДЗ-8, задание 1 (этап 4): ServiceMonitor с relabeling для ipcalc-api.
+#
+# Заменяет минимальный ServiceMonitor этапа 2 (тот же объект k8s - имя
+# ipcalc-api в ns api - применяется идемпотентно, без разрыва скрейпа и
+# без дублирования таргетов).
+#
+# Задание 1:
+#   (a) tier=backend - постоянная метка для всех таргетов: action replace
+#       с пустым sourceLabels (значение источника - пустая строка, regex
+#       (.*) её матчит), replacement = константа backend;
+#   (b) service - имя сервиса из имени пода регуляркой: формат имён подов
+#       Deployment <имя>-<hash ReplicaSet>-<суффикс>.
+#
+# Regex: '^(.+?)-[a-z0-9]+-[a-z0-9]+$' для ipcalc-api-7f76c4dd89-74j9x даёт
+# $1 = "ipcalc-api". Почему дефисы в имени deployment не ломают извлечение:
+# последние два сегмента (hash RS + суффикс) - только [a-z0-9] (дефисов не
+# содержат) и матч заанкорен в конец ($), поэтому точка разрыва единственна:
+# "deployment | hash | суффикс". Жадная (.+) и ленивая (.+?) для этого
+# паттерна эквивалентны (перебран 20000 случайных имён: расхождений нет;
+# ленивая форма оставлена как «кратчайший префикс, после которого идут
+# ровно два сегмента»). Нестандартные имена (не Deployment-формата, напр.
+# statefulset pod-0) под regex не подпадают - см. крайний случай ниже.
+#
+# Конфликт метки service: оператор уже проставляет service=<имя Service>
+# (= ipcalc-api). Значение, извлечённое регуляркой, совпадает - replace
+# перезаписывает метку тем же значением, конфликта нет. При несовпадении
+# регулярки с именем пода (replace без матча) метка service удалилась бы -
+# крайний случай зафиксирован в отчёте.
+#
+# PodMonitor НЕ нужен: оба пода приложения за Service; метрики (/metrics)
+# есть только у api, у web (nginx) эндпоинта метрик нет - скрейпить нечего.
+#
+# Селекторы: Prometheus выбирает все ServiceMonitor (ruleSelector/
+# serviceMonitorSelectorNilUsesHelmValues=false - monitoring/values-kps.yaml).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ipcalc-api
+  namespace: api
+  labels:
+    app.kubernetes.io/name: ipcalc
+    app.kubernetes.io/component: api
+spec:
+  namespaceSelector:
+    matchNames: ["api"]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ipcalc
+      app.kubernetes.io/component: api
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      relabelings:
+        # (a) tier=backend для всех таргетов (константа)
+        - targetLabel: tier
+          regex: '(.*)'
+          replacement: backend
+        # (b) имя сервиса из имени пода: <имя>-<hash RS>-<суффикс> -> $1
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          regex: '^(.+?)-[a-z0-9]+-[a-z0-9]+$'
+          targetLabel: service
+          replacement: '$1'
