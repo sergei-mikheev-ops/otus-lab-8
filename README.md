@@ -54,9 +54,27 @@ health=ok, метрики считаются на живом трафике. Ф�
 нет эндпоинта метрик). Минимальный ServiceMonitor этапа 2 заменён этим объектом
 (in-place, то же имя k8s).
 
-Далее - этап 5 (задание 3): Grafana-дашборд (chained variables
-Namespace -> Service -> Instance, annotations деплоя, панель
-predict_linear для диска), хранение как код (ConfigMap + sidecar-метка).
+Этап 5 (задание 3) завершён: Grafana-дашборд `dz8-ipcalc-red-disk`
+("ipcalc: RED + прогноз диска") - как код:
+`monitoring/grafana-dashboard-ipcalc.json` + ConfigMap
+`monitoring/grafana-dashboard-ipcalc-configmap.yaml` (метка
+`grafana_dashboard: "1"`, sidecar searchNamespace=ALL загружает его в
+Grafana; allowUiUpdates=false - дашборд только из кода). Элементы:
+- chained variables Namespace -> Service -> Instance (каскад label_values
+  по `up{job="ipcalc-api"}`, multi + All);
+- панели Rate/Errors/Duration - recording rules этапа 3 + raw-панель по
+  instance (использует все три переменные);
+- аннотация деплоев: `changes(kube_deployment_status_observed_generation{
+  namespace=~"$namespace"}[10m]) > 0`;
+- панель диска: `predict_linear(node_filesystem_avail_bytes{fstype="ext4"}
+  [6h], 7*24*3600)` + порог 0.
+
+Все запросы проверены в Prometheus (переменные/панели/аннотация), дашборд
+принят Grafana 13.4.0 (API: 6 панелей, 3 переменные, 2 аннотации).
+
+Далее - этап 6: отчёт и репозиторий; чек-лист раздела 7 плана; скриншоты
+(дашборд, каскад переменных, аннотации после повторного деплоя, прогноз
+диска) - фиксируются владельцем стенда в UI Grafana.
 
 ## Pipeline
 

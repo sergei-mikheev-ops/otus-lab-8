@@ -1,0 +1,272 @@
+# ДЗ-8, этап 5 (задание 3): Grafana-дашборд как код (ConfigMap для sidecar).
+#
+# sidecar kube-prometheus-stack (kiwigrid/k8s-sidecar 2.14.3) следит за
+# ConfigMap с меткой grafana_dashboard="1" во всех namespace
+# (sidecar.dashboards.searchNamespace=ALL - charts/kube-prometheus-stack-
+# 96.3.0/values.yaml) и загружает их в Grafana; allowUiUpdates=false -
+# дашборд только из кода, правки в UI не сохраняются (по замыслу чарта).
+#
+# СГЕНЕРИРОВАНО из grafana-dashboard-ipcalc.json - не править вручную:
+#   python3 -c "import json; t=open('monitoring/grafana-dashboard-ipcalc.json').read().rstrip(); \
+#     i='\n'.join('    '+l if l.strip() else '' for l in t.split('\n')); \
+#     open('monitoring/grafana-dashboard-ipcalc-configmap.yaml','w').write(HDR+i+'\n')"
+# (где HDR - заголовочные строки этого файла до data: ipcalc.json: |)
+#
+# datasource: uid "prometheus" (создаётся чартом, isDefault=true).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-ipcalc
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+    app.kubernetes.io/name: ipcalc
+    app.kubernetes.io/component: monitoring
+data:
+  ipcalc.json: |
+    {
+      "uid": "dz8-ipcalc-red-disk",
+      "title": "ipcalc: RED + прогноз диска",
+      "tags": ["dz8", "ipcalc", "red", "disk"],
+      "timezone": "",
+      "editable": true,
+      "refresh": "30s",
+      "time": {"from": "now-6h", "to": "now"},
+      "schemaVersion": 39,
+      "links": [],
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {"type": "grafana", "uid": "-- Grafana --"},
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "type": "dashboard"
+          },
+          {
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "enable": true,
+            "iconColor": "rgba(242, 73, 64, 1)",
+            "name": "Deployments: изменения spec (generation)",
+            "target": "changes(kube_deployment_status_observed_generation{namespace=~\"$namespace\"}[10m]) > 0"
+          }
+        ]
+      },
+      "templating": {
+        "list": [
+          {
+            "current": {},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "hide": 0,
+            "includeAll": true,
+            "allValue": ".*",
+            "multi": true,
+            "name": "namespace",
+            "label": "Namespace",
+            "options": [],
+            "query": "label_values(up{job=\"ipcalc-api\"}, namespace)",
+            "refresh": 1,
+            "regex": "",
+            "sort": 1,
+            "type": "query"
+          },
+          {
+            "current": {},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "hide": 0,
+            "includeAll": true,
+            "allValue": ".*",
+            "multi": true,
+            "name": "service",
+            "label": "Service",
+            "options": [],
+            "query": "label_values(up{job=\"ipcalc-api\", namespace=~\"$namespace\"}, service)",
+            "refresh": 1,
+            "regex": "",
+            "sort": 1,
+            "type": "query"
+          },
+          {
+            "current": {},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "hide": 0,
+            "includeAll": true,
+            "allValue": ".*",
+            "multi": true,
+            "name": "instance",
+            "label": "Instance",
+            "options": [],
+            "query": "label_values(up{job=\"ipcalc-api\", namespace=~\"$namespace\", service=~\"$service\"}, instance)",
+            "refresh": 1,
+            "regex": "",
+            "sort": 1,
+            "type": "query"
+          }
+        ]
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "text",
+          "title": "",
+          "gridPos": {"h": 4, "w": 24, "x": 0, "y": 0},
+          "options": {
+            "mode": "markdown",
+            "content": "# ipcalc: RED + прогноз диска (ДЗ-8, задание 3)\n\nПеременные: **Namespace -> Service -> Instance** (каскад `label_values` по `up{job=\"ipcalc-api\"}`).\nПанели Rate/Errors/Duration - recording rules этапа 3 (окно 5m, ns `api`).\nДиск: `predict_linear(node_filesystem_avail_bytes[6h], 7d)` по нодам (fstype=ext4), порог 0.\nАннотации - изменения `observed_generation` деплоев в выбранных namespace."
+          }
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Rate: запросы/с (recording rule)",
+          "description": "ipcalc:http_requests:rate5m = sum by (service) (rate(ipcalc_http_requests_total[5m])). Recording rule этапа 3; окно 5m.",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "datasource": {"type": "prometheus", "uid": "prometheus"},
+              "expr": "ipcalc:http_requests:rate5m{service=~\"$service\"}",
+              "legendFormat": "{{service}}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "custom": {"drawStyle": "lines", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never", "spanNulls": true}
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "single", "sort": "desc"}
+          }
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Errors: % ошибочных ответов (recording rule)",
+          "description": "ipcalc:http_errors:percent5m - доля ответов 4xx+5xx в процентах (4xx+5xx; см. комментарий в PrometheusRule). Пустой результат = нет трафика (не «нет ошибок»).",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "datasource": {"type": "prometheus", "uid": "prometheus"},
+              "expr": "ipcalc:http_errors:percent5m{service=~\"$service\"}",
+              "legendFormat": "{{service}}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "max": 100,
+              "min": 0,
+              "custom": {"drawStyle": "lines", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never", "spanNulls": true}
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "single", "sort": "desc"}
+          }
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "Duration: p95 задержки (recording rule)",
+          "description": "ipcalc:http_request_duration_seconds:p955m = histogram_quantile(0.95, sum by (service, le) (rate(..._bucket[5m]))). Агрегация по le обязательна.",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "datasource": {"type": "prometheus", "uid": "prometheus"},
+              "expr": "ipcalc:http_request_duration_seconds:p955m{service=~\"$service\"}",
+              "legendFormat": "{{service}}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {"drawStyle": "lines", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never", "spanNulls": true}
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "single", "sort": "desc"}
+          }
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Rate по instance (raw, все три переменные)",
+          "description": "sum by (instance) (rate(ipcalc_http_requests_total{namespace,service,instance}[5m])) - панель использует каскад Namespace -> Service -> Instance целиком.",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "datasource": {"type": "prometheus", "uid": "prometheus"},
+              "expr": "sum by (instance) (rate(ipcalc_http_requests_total{namespace=~\"$namespace\",service=~\"$service\",instance=~\"$instance\"}[5m]))",
+              "legendFormat": "{{instance}}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "custom": {"drawStyle": "lines", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never", "spanNulls": true}
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "single", "sort": "desc"}
+          }
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Диск: прогноз available_bytes на 7 дней (predict_linear)",
+          "description": "predict_linear(node_filesystem_avail_bytes{fstype=\"ext4\"}[6h], 7*24*3600) - прогноз доступного места на 7 дней вперёд по линейной регрессии на окне 6h (окно выбрано достаточным для сглаживания шума; на «стуканном» диске прогноз скачет - ограничение линейной модели). Порог 0 (красная линия): когда прогноз пересечёт 0 - место закончится. Фильтр fstype=ext4 - корневые ФС нод (tmpfs/vfat/overlay исключены: волатильные/служебные). Переменные $namespace/$service/$instance здесь НЕ используются: метрики node-exporter привязаны к нодам, а не к подам приложения.",
+          "gridPos": {"h": 9, "w": 24, "x": 0, "y": 20},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "datasource": {"type": "prometheus", "uid": "prometheus"},
+              "expr": "predict_linear(node_filesystem_avail_bytes{fstype=\"ext4\"}[6h], 7*24*3600)",
+              "legendFormat": "{{instance}} {{mountpoint}}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes",
+              "custom": {
+                "drawStyle": "lines",
+                "lineWidth": 1,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": true,
+                "thresholdsStyle": {"mode": "line"}
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"color": "green", "value": null},
+                  {"color": "red", "value": 0}
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "single", "sort": "desc"}
+          }
+        }
+      ]
+    }
