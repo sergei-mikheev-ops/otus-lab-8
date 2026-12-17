@@ -1,0 +1,127 @@
+# ДЗ-8, этап 2: генератор трафика к ipcalc-api (ConfigMap + Job).
+#
+# Цель - дать Prometheus данные для RED-метрик и проверить ветку Errors:
+# валидные запросы (приватные/публичные сети), ошибочные (400: некорректный
+# ввод/пустое тело; 404: несуществующий путь), служебный /healthz (в
+# счётчике приложения не участвует - демонстрация исключения).
+#
+# Применяется вручную после деплоя приложения:
+#   kubectl apply -f manifests/traffic-generator.yaml
+# Повторный apply после завершения Job - игнорируется (имя занято); для
+# перезапуска: kubectl -n api delete job traffic-generator && kubectl apply -f ...
+#
+# Gate этапа 2: в Prometheus видны ipcalc_http_requests_total (с status)
+# и гистограмма ipcalc_http_request_duration_seconds.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: traffic-generator
+  namespace: api
+  labels:
+    app.kubernetes.io/name: traffic-generator
+    app.kubernetes.io/component: demo
+data:
+  gen.py: |
+    """Генератор трафика для ДЗ-8: смешанные запросы к ipcalc-api."""
+    import json
+    import os
+    import random
+    import time
+    import urllib.error
+    import urllib.request
+
+    TARGET = os.environ.get("TARGET", "http://ipcalc-api:8080").rstrip("/")
+    DURATION = int(os.environ.get("DURATION_SECONDS", "3300"))
+
+    # (метод, путь, тело или None) - пропорция валидных/ошибочных ~2:1
+    CASES = [
+        ("POST", "/api/calculate", {"input": "192.168.1.0/24"}),
+        ("POST", "/api/calculate", {"input": "10.0.0.0/8"}),
+        ("POST", "/api/calculate", {"input": "172.16.0.0/12"}),
+        ("POST", "/api/calculate", {"input": "192.168.1.5/24"}),
+        ("POST", "/api/calculate", {"input": "8.8.8.8"}),
+        ("POST", "/api/calculate", {"input": "1.1.1.1"}),
+        ("POST", "/api/calculate", {"input": "2001:db8::/32"}),
+        ("POST", "/api/calculate", {"input": "не-ip"}),
+        ("POST", "/api/calculate", {"input": "300.1.1.1"}),
+        ("POST", "/api/calculate", {}),
+        ("GET", "/api/history?limit=5", None),
+        ("GET", "/api/geo/192.168.0.1", None),
+        ("GET", "/nonexistent-path", None),
+        ("GET", "/healthz", None),
+    ]
+
+
+    def do(method, path, body):
+        url = TARGET + path
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+        except Exception as exc:  # сеть/таймаут - тоже фиксируем
+            return "ERR:" + type(exc).__name__
+
+
+    def main():
+        deadline = time.time() + DURATION
+        sent = 0
+        statuses = {}
+        while time.time() < deadline:
+            method, path, body = random.choice(CASES)
+            code = do(method, path, body)
+            statuses[code] = statuses.get(code, 0) + 1
+            sent += 1
+            time.sleep(random.uniform(1.5, 4.0))
+        print("generator finished: sent=%d statuses=%s" % (sent, statuses))
+
+
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: traffic-generator
+  namespace: api
+  labels:
+    app.kubernetes.io/name: traffic-generator
+    app.kubernetes.io/component: demo
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 3600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: traffic-generator
+        app.kubernetes.io/component: demo
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: generator
+          image: python:3.12-slim
+          command: ["python", "/scripts/gen.py"]
+          env:
+            - name: TARGET
+              value: "http://ipcalc-api:8080"
+            - name: DURATION_SECONDS
+              value: "3300"
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: traffic-generator

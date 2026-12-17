@@ -1,0 +1,76 @@
+# ДЗ-6: значения чарта ipcalc.
+#
+# Теги образов задаёт pipeline детерминированно:
+#   --set image.api.tag=$CI_COMMIT_SHORT_SHA --set image.web.tag=$CI_COMMIT_SHORT_SHA
+# (требование R2 — идемпотентность сборки; `latest` не используется).
+# Пустой tag намеренно: helm template/lint требуют явного --set (см. README).
+
+replicaCount: 1
+
+image:
+  api:
+    repository: "192.168.102.111:5050/otus/lab_8/api"
+    tag: ""
+    pullPolicy: Always
+  web:
+    repository: "192.168.102.111:5050/otus/lab_8/web"
+    tag: ""
+    pullPolicy: Always
+
+# Secret для pull образов нодами из http-registry.
+# Создаётся pipeline-ем идемпотентно (kubectl apply), значение не хранится в chart.
+imagePullSecrets:
+  - name: registry-credentials
+
+# Secret с токеном IPinfo (создаётся pipeline-ем идемпотентно из masked-переменной).
+# Chart только ссылается на существующий Secret — значение токена не попадает
+# ни в values, ни в release-секрет (требование безопасности ДЗ-6).
+ipinfo:
+  existingSecret: ipinfo-token
+  secretKey: IPCALC_IPINFO_TOKEN
+
+service:
+  # Имена фиксированы: nginx WebUI проксирует на ipcalc-api (services/web/nginx.conf).
+  apiName: ipcalc-api
+  webName: ipcalc-web
+  apiPort: 8080
+  webPort: 80
+
+ingress:
+  enabled: true
+  className: traefik
+  # Пустой hosts — правило без хоста (доступ по IP из пула MetalLB 192.168.102.20–.30).
+  # При необходимости можно задать host, напр. [{host: ipcalc.lab}].
+  hosts: []
+  annotations: {}
+
+# PVC на ceph-block — stateful-компонент (кэш геоданных + история запросов).
+persistence:
+  enabled: true
+  name: ipcalc-data
+  storageClass: ceph-block
+  accessModes:
+    - ReadWriteOnce
+  size: 1Gi
+  mountPath: /data
+
+# Размещение (ДЗ-8): ограничения ДЗ-6 (nodeSelector k8s-cp-1 + tolerations)
+# сняты - воркеры освобождены (Vault демонтирован, requests Rook снижены
+# в ДЗ-7); приложение размещается планировщиком на воркерах.
+
+# Workers заняты ~97–98% (Rook-Ceph) — requests намеренно скромные.
+resources:
+  api:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+  web:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi

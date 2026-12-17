@@ -1,0 +1,10 @@
+IP-калькулятор развёрнут в namespace {{ .Release.Namespace }} (release {{ .Release.Name }}).
+
+Доступ:
+  - через Ingress (Traefik + MetalLB):
+      kubectl -n {{ .Release.Namespace }} get ingress {{ include "ipcalc.fullname" . }}
+  - API напрямую (отладка):
+      kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Values.service.apiName }} 8080:{{ .Values.service.apiPort }}
+
+Токен IPinfo берётся из существующего Secret {{ .Values.ipinfo.existingSecret }}
+(создаётся pipeline-ем идемпотентно; значение токена в chart не передаётся).

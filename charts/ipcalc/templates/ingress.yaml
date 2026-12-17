@@ -1,0 +1,40 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "ipcalc.fullname" . }}
+  labels:
+    {{- include "ipcalc.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    {{- if .Values.ingress.hosts }}
+    {{- range .Values.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $.Values.service.webName }}
+                port:
+                  number: {{ $.Values.service.webPort }}
+    {{- end }}
+    {{- else }}
+    # Правило без хоста: доступ по IP из пула MetalLB (curl без -H Host)
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Values.service.webName }}
+                port:
+                  number: {{ .Values.service.webPort }}
+    {{- end }}
+{{- end }}

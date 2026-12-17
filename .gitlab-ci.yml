@@ -1,29 +1,44 @@
-# ДЗ-8: стек мониторинга kube-prometheus-stack (этап 1).
+# ДЗ-8: GitLab CI/CD - стек мониторинга + приложение IP-калькулятора.
+#
+# Stages: lint -> test -> build -> deploy -> verify
 #
 # Переменные проекта (Settings -> CI/CD -> Variables); секреты в репозиторий
 # не вносятся:
-#   KUBECONFIG               File, protected   — kubeconfig кластера (паттерн ДЗ-5/6);
-#   GRAFANA_ADMIN_PASSWORD   Masked, protected — пароль admin Grafana; Secret
-#                            grafana-admin создаёт джоба monitoring-deploy.
+#   KUBECONFIG                  File, protected   - kubeconfig кластера (ДЗ-5/6);
+#   GRAFANA_ADMIN_PASSWORD      Masked, protected - пароль admin Grafana
+#                               (Secret grafana-admin создаёт monitoring-deploy);
+#   IPCALC_IPINFO_TOKEN         Masked, protected - токен IPinfo (опционален;
+#                               Secret ipinfo-token создаёт ipcalc-deploy);
+#   REGISTRY_DEPLOY_USER/TOKEN  deploy token (read_registry) для pull образов
+#                               нодами (Secret registry-credentials).
 #
-# Чарт и helm закреплены в репозитории (внешние helm-репозитории недоступны):
-#   charts/kube-prometheus-stack-96.3.0.tgz  (все зависимости уже внутри)
-#   tools/helm-v3.22.2-linux-amd64.tar.gz    (sha256 — charts/SHA256SUMS.txt)
+# Чарты закреплены в репозитории (внешние helm-репозитории недоступны):
+#   charts/kube-prometheus-stack-96.3.0.tgz, charts/ipcalc, tools/helm-*.tar.gz
+#   (sha256 - charts/SHA256SUMS.txt)
+#
+# Инцидент №3 ДЗ-5: строки script с ": " - только в кавычках или в блоках "|".
+# Инцидент №7 ДЗ-5: деплой с --atomic; при pending-install - helm status/history.
 
 workflow:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
-stages: [lint, deploy, verify]
+stages: [lint, test, build, deploy, verify]
 
 variables:
+  REGISTRY: "192.168.102.111:5050"
+  REGISTRY_PATH: "otus/lab_8"
   KUBESPRAY_IMAGE: "quay.io/kubespray/kubespray:v2.32.0" # kubectl v1.36.4 (как в ДЗ-5/6)
   HELM_VERSION: "v3.22.2"
   KUBECTL_VERSION: "v1.36.4"
-  NAMESPACE: "monitoring"
-  RELEASE: "kube-prometheus-stack"
-  CHART_TGZ: "charts/kube-prometheus-stack-96.3.0.tgz"
-  VALUES: "monitoring/values-kps.yaml"
+  APP_NAMESPACE: "api"
+  APP_RELEASE: "ipcalc"
+  MON_NAMESPACE: "monitoring"
+  MON_RELEASE: "kube-prometheus-stack"
+  MON_CHART: "charts/kube-prometheus-stack-96.3.0.tgz"
+  MON_VALUES: "monitoring/values-kps.yaml"
+  IMAGE_API: "$REGISTRY/$REGISTRY_PATH/api"
+  IMAGE_WEB: "$REGISTRY/$REGISTRY_PATH/web"
 
 .k8s-tools:
   image:
@@ -38,7 +53,7 @@ variables:
     - helm version
     - 'test -f "${KUBECONFIG}" || { echo "ERROR: файл kubeconfig (KUBECONFIG) не найден"; exit 1; }'
 
-# --- lint: sha256 + helm lint + offline-рендер + контроль решений -------------
+# --- lint ---------------------------------------------------------------------
 chart-lint:
   stage: lint
   tags: [dind]
@@ -51,36 +66,170 @@ chart-lint:
     - chmod +x /usr/local/bin/helm
   script:
     - sha256sum -c charts/SHA256SUMS.txt
-    - helm lint "$CHART_TGZ" -f "$VALUES"
-    - helm template "$RELEASE" "$CHART_TGZ" -n "$NAMESPACE" -f "$VALUES" > /tmp/rendered.yaml
+    - helm lint "$MON_CHART" -f "$MON_VALUES"
+    - helm template "$MON_RELEASE" "$MON_CHART" -n "$MON_NAMESPACE" -f "$MON_VALUES" > /tmp/rendered.yaml
     - python3 -c "import yaml; docs=list(yaml.safe_load_all(open('/tmp/rendered.yaml'))); print('rendered docs', len(docs))"
-    # контроль решений D3/D4: Alertmanager в рендере нет, PVC на ceph-block
     - '! grep -q "^kind: Alertmanager$" /tmp/rendered.yaml && echo "OK: Alertmanager в рендере нет (D4)"'
     - 'grep -q "storageClassName: ceph-block" /tmp/rendered.yaml && echo "OK: PVC ceph-block (D3)"'
 
-# --- deploy: Secret (идемпотентно) + helm upgrade --install --atomic ----------
+ipcalc-lint:
+  stage: lint
+  tags: [dind]
+  image:
+    name: $KUBESPRAY_IMAGE
+    entrypoint: [""]
+  before_script:
+    - tar -xzf "tools/helm-${HELM_VERSION}-linux-amd64.tar.gz" -C /tmp
+    - mv /tmp/linux-amd64/helm /usr/local/bin/helm
+    - chmod +x /usr/local/bin/helm
+  script:
+    # chart требует явный тег образа (required) - для lint/template подставляем заглушку
+    - helm lint charts/ipcalc --strict --set image.api.tag=lint --set image.web.tag=lint
+    - helm template "$APP_RELEASE" charts/ipcalc --namespace "$APP_NAMESPACE" --set image.api.tag=lint --set image.web.tag=lint > /tmp/ipcalc-rendered.yaml
+    - python3 -c "import yaml; docs=list(yaml.safe_load_all(open('/tmp/ipcalc-rendered.yaml'))); print('rendered docs', len(docs))"
+    - 'grep -q "PROMETHEUS_MULTIPROC_DIR" /tmp/ipcalc-rendered.yaml && echo "OK: multiproc env в рендере (ДЗ-8)"'
+
+# --- test ---------------------------------------------------------------------
+unit-tests:
+  stage: test
+  tags: [dind]
+  image: python:3.12-slim
+  script:
+    # pypi из лаборатории доступен (подтверждено ДЗ-6 #79)
+    - pip install --no-cache-dir -r services/api/requirements-test.txt
+    - pytest services/api/tests -v
+
+# --- build --------------------------------------------------------------------
+build:
+  stage: build
+  tags: [dind]
+  image: docker:27
+  services:
+    # dind с доверием к http-registry (паттерн ДЗ-6 #79)
+    - name: docker:27-dind
+      command: ["--insecure-registry=192.168.102.111:5050"]
+  variables:
+    DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - docker version
+    # Логин CI_JOB_TOKEN (вариант A - подтверждён ДЗ-6 #79)
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$REGISTRY"
+  script:
+    - |
+      set -eu
+      for pair in "api $IMAGE_API" "web $IMAGE_WEB"; do
+        set -- $pair
+        component=$1
+        image=$2
+        ref="$image:$CI_COMMIT_SHORT_SHA"
+        # Идемпотентность сборки (R2): если тег уже в registry - сборка пропускается.
+        # Проверка Bearer-токеном (busybox-утилиты alpine; инциденты №4-№6 ДЗ-6).
+        reg_user="${REGISTRY_DEPLOY_USER:-$CI_REGISTRY_USER}"
+        reg_pass="${REGISTRY_DEPLOY_TOKEN:-$CI_REGISTRY_PASSWORD}"
+        auth_b64=$(printf '%s:%s' "$reg_user" "$reg_pass" | base64)
+        bearer=$(wget -qO- --header="Authorization: Basic $auth_b64" \
+          "http://${REGISTRY%%:*}/jwt/auth?service=container_registry&scope=repository:$REGISTRY_PATH/$component:pull" \
+          | grep -oE '"token": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)
+        if [ -n "$bearer" ] && wget -q -O /dev/null --header="Authorization: Bearer $bearer" \
+             "http://$REGISTRY/v2/$REGISTRY_PATH/$component/manifests/$CI_COMMIT_SHORT_SHA"; then
+          echo "образ уже в registry, сборка пропущена: $ref"
+          continue
+        fi
+        docker build -t "$ref" "services/$component"
+        docker push "$ref"
+        echo "запушен: $ref"
+      done
+
+# --- deploy -------------------------------------------------------------------
 monitoring-deploy:
   stage: deploy
   tags: [dind]
   extends: .k8s-tools
   script:
-    - kubectl get namespace "$NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$NAMESPACE"
+    - kubectl get namespace "$MON_NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$MON_NAMESPACE"
     # пароль Grafana из masked-переменной; в лог не попадёт (маскирование)
-    - kubectl -n "$NAMESPACE" create secret generic grafana-admin --from-literal=admin-user=admin --from-literal=admin-password="$GRAFANA_ADMIN_PASSWORD" --dry-run=client -o yaml | kubectl apply -f -
+    - kubectl -n "$MON_NAMESPACE" create secret generic grafana-admin --from-literal=admin-user=admin --from-literal=admin-password="$GRAFANA_ADMIN_PASSWORD" --dry-run=client -o yaml | kubectl apply -f -
     # timeout 20m: первый старт grafana с миграцией SQLite медленный
-    # (pipeline #102: 10m не хватило — atomic-откат за минуту до готовности)
-    - helm upgrade --install "$RELEASE" "$CHART_TGZ" -n "$NAMESPACE" -f "$VALUES" --atomic --timeout 20m
-    - helm -n "$NAMESPACE" list
-    - helm -n "$NAMESPACE" history "$RELEASE"
+    # (pipeline #102: 10m не хватило - atomic-откат за минуту до готовности)
+    - helm upgrade --install "$MON_RELEASE" "$MON_CHART" -n "$MON_NAMESPACE" -f "$MON_VALUES" --atomic --timeout 20m
+    - helm -n "$MON_NAMESPACE" list
+    - helm -n "$MON_NAMESPACE" history "$MON_RELEASE"
 
-# --- verify: поды, хранилища и CR-ы stacks -------------------------------------
+ipcalc-deploy:
+  extends: .k8s-tools
+  stage: deploy
+  tags: [dind]
+  needs: [build]
+  resource_group: ipcalc-deploy
+  environment:
+    name: production
+    # Текущий IP, назначенный MetalLB сервису Traefik (пул 192.168.102.20-.30)
+    url: http://192.168.102.20
+  script:
+    - |
+      set -eu
+      echo "== 1. Namespace и Secrets - идемпотентно (создать или применить) =="
+      kubectl get namespace "$APP_NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$APP_NAMESPACE"
+      # Pull-учётка нод: deploy token (REGISTRY_DEPLOY_*), fallback - job token
+      kubectl -n "$APP_NAMESPACE" create secret docker-registry registry-credentials \
+        --docker-server="$REGISTRY" \
+        --docker-username="${REGISTRY_DEPLOY_USER:-$CI_REGISTRY_USER}" \
+        --docker-password="${REGISTRY_DEPLOY_TOKEN:-$CI_REGISTRY_PASSWORD}" \
+        --dry-run=client -o yaml | kubectl apply -f -
+      # Токен IPinfo опционален: без переменной Secret будет пустым,
+      # API отключит геолокацию (set -u не должен ронять джоб - отсюда :-})
+      kubectl -n "$APP_NAMESPACE" create secret generic ipinfo-token \
+        --from-literal=IPCALC_IPINFO_TOKEN="${IPCALC_IPINFO_TOKEN:-}" \
+        --dry-run=client -o yaml | kubectl apply -f -
+      echo "== 2. helm upgrade --install --atomic (идемпотентный деплой) =="
+      helm upgrade --install "$APP_RELEASE" charts/ipcalc \
+        --namespace "$APP_NAMESPACE" \
+        --atomic --wait --timeout 10m \
+        --set image.api.tag="$CI_COMMIT_SHORT_SHA" \
+        --set image.web.tag="$CI_COMMIT_SHORT_SHA"
+      echo "== 3. Состояние после деплоя =="
+      kubectl -n "$APP_NAMESPACE" get pods,svc,ingress,pvc -o wide
+
+# --- verify -------------------------------------------------------------------
 monitoring-verify:
   stage: verify
   tags: [dind]
   extends: .k8s-tools
   script:
-    - kubectl -n "$NAMESPACE" get pods -o wide
-    - kubectl -n "$NAMESPACE" get sts,ds,deploy,svc,pvc
+    - kubectl -n "$MON_NAMESPACE" get pods -o wide
+    - kubectl -n "$MON_NAMESPACE" get sts,ds,deploy,svc,pvc
     - kubectl get prometheus -A
     - kubectl get servicemonitors -A 2>/dev/null || true
     - kubectl get prometheusrules -A 2>/dev/null || true
+
+ipcalc-verify:
+  extends: .k8s-tools
+  stage: verify
+  tags: [dind]
+  needs: [ipcalc-deploy]
+  script:
+    - |
+      set -eu
+      echo "== 1. rollout status =="
+      kubectl -n "$APP_NAMESPACE" rollout status "deploy/$APP_RELEASE-api" --timeout=180s
+      kubectl -n "$APP_NAMESPACE" rollout status "deploy/$APP_RELEASE-web" --timeout=180s
+      echo "== 2. PVC Bound (данные на ceph-block) =="
+      phase="$(kubectl -n "$APP_NAMESPACE" get pvc "$APP_RELEASE-data" -o jsonpath='{.status.phase}')"
+      [ "$phase" = "Bound" ] || { echo "ERROR: PVC не Bound (phase=$phase)"; exit 1; }
+      echo "OK: PVC Bound"
+      echo "== 3. UI и API через Ingress =="
+      # Внешний IP берём из LoadBalancer-сервиса Traefik, а не хардкодим
+      lb_ip="$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}')"
+      [ -n "$lb_ip" ] || { echo "ERROR: у сервиса Traefik нет внешнего IP"; exit 1; }
+      echo "Traefik LB IP: $lb_ip"
+      url="http://$lb_ip"
+      curl -sf -m 10 "$url/" -o /dev/null && echo "OK: UI отвечает"
+      body="$(curl -sf -m 15 -H 'Content-Type: application/json' -d '{"input":"192.168.1.0/24"}' "$url/api/calculate")"
+      echo "$body" | grep -q '"network":"192.168.1.0"' || { echo "ERROR: расчёт подсети не подтверждён"; exit 1; }
+      echo "OK: API рассчитывает подсети"
+      echo "== 4. Метрики Prometheus (ДЗ-8): /metrics отвечает, RED-метрики на месте =="
+      kubectl -n "$APP_NAMESPACE" exec "deploy/$APP_RELEASE-api" -- \
+        python -c "import urllib.request; body=urllib.request.urlopen('http://127.0.0.1:8080/metrics', timeout=5).read().decode(); assert 'ipcalc_http_requests_total' in body and 'ipcalc_http_request_duration_seconds' in body; print('OK: /metrics содержит RED-метрики')"
+      echo "== 5. Идемпотентность деплоя: helm history =="
+      helm history "$APP_RELEASE" --namespace "$APP_NAMESPACE" --max 5
+      echo "OK: verify завершён успешно"

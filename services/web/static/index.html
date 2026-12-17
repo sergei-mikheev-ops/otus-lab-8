@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IP-калькулятор подсетей</title>
+  <link rel="stylesheet" href="vendor/leaflet.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>IP-калькулятор подсетей</h1>
+    <p class="subtitle">Расчёт сети по IP или адресу с префиксом; геолокация публичных адресов (IPinfo Lite)</p>
+  </header>
+
+  <main>
+    <section class="card">
+      <form id="calc-form" autocomplete="off">
+        <label for="calc-input">IP-адрес или адрес сети с префиксом</label>
+        <div class="row">
+          <input id="calc-input" name="input" type="text" required
+                 placeholder="192.168.1.0/24 или 8.8.8.8">
+          <button type="submit">Рассчитать</button>
+        </div>
+      </form>
+      <p id="calc-error" class="error" hidden></p>
+
+      <div id="result" hidden>
+        <h2>Результат</h2>
+        <table class="kv" id="result-table"></table>
+        <div id="geo-card" class="geo" hidden>
+          <span id="geo-flag" class="geo-flag"></span>
+          <div>
+            <div id="geo-country" class="geo-country"></div>
+            <div id="geo-org" class="geo-org"></div>
+            <div id="geo-cache" class="geo-cache"></div>
+          </div>
+        </div>
+        <p id="result-note" class="note" hidden></p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Карта мира</h2>
+      <div id="map"></div>
+      <p class="note">Тайлы карты: &copy; OpenStreetMap contributors. Подсветка страны — по коду из IPinfo.</p>
+    </section>
+
+    <section class="card">
+      <h2>История запросов</h2>
+      <table id="history-table">
+        <thead>
+          <tr><th>Время (UTC)</th><th>Ввод</th><th>Сеть</th><th>Публичный</th><th>Страна</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </main>
+
+  <footer>
+    ДЗ-6 OTUS DevOps — GitLab pipeline → Kubernetes (Traefik + MetalLB) — API: Python, хранилище: PVC ceph-block
+  </footer>
+
+  <script src="vendor/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

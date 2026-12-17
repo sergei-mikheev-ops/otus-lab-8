@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ipcalc
+description: IP-калькулятор подсетей с геолокацией публичных адресов (WebUI + API)
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
